@@ -1,8 +1,12 @@
 {
-  "name": "nodebase",
+  "name": "beam-hermit",
   "version": "0.1.0",
   "private": true,
-  "description": "Self-hosted multi-tenant infrastructure and Discord bot hosting platform",
+  "description": "Beam Hermit: self-hosted infrastructure and private media workspace",
+  "bin": {
+    "beamhermit": "scripts/beamhermit",
+    "bh": "scripts/beamhermit"
+  },
   "workspaces": [
     "frontend",
     "backend",

@@ -1,4 +1,4 @@
-name: Nodebase checks
+name: Beam Hermit checks
 
 on:
   push:

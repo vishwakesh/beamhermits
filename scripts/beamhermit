@@ -1,0 +1,474 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+DEFAULT_DIR="/opt/beamhermit"
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+DISCOVERED_DIR="$(dirname -- "$SCRIPT_DIR")"
+if [[ -f "$DISCOVERED_DIR/config/beamhermit.env" ]]; then DEFAULT_DIR="$DISCOVERED_DIR"; fi
+INSTALL_DIR="${BEAMHERMIT_INSTALL_DIR:-$DEFAULT_DIR}"
+while [[ "${1:-}" == --dir ]]; do
+  [[ $# -ge 2 ]] || { printf 'beamhermit: --dir requires a directory.\n' >&2; exit 2; }
+  INSTALL_DIR="${2:-$DEFAULT_DIR}"; shift 2
+done
+
+ENV_FILE="$INSTALL_DIR/config/beamhermit.env"
+COMPOSE_FILE="$INSTALL_DIR/docker-compose.yml"
+LOG_FILE="$INSTALL_DIR/logs/beamhermit.log"
+CLEANUP_DIRS=()
+CLEANUP_FILES=()
+
+red(){ printf '\033[31m%s\033[0m\n' "$*" >&2; }
+green(){ printf '\033[32m%s\033[0m\n' "$*"; }
+yellow(){ printf '\033[33m%s\033[0m\n' "$*" >&2; }
+
+cleanup_temps(){
+  local path
+  for path in "${CLEANUP_FILES[@]}"; do if [[ -f "$path" ]]; then rm -f -- "$path"; fi; done
+  for path in "${CLEANUP_DIRS[@]}"; do if [[ -d "$path" ]]; then rm -rf -- "$path"; fi; done
+  return 0
+}
+trap cleanup_temps EXIT
+
+usage(){
+  cat <<EOF
+Beam Hermit management CLI
+
+Usage: beamhermit [--dir DIR] COMMAND [options]
+
+Commands:
+  install [--advanced|--repair|--yes]  Install or repair Beam Hermit
+  setup                                Re-run the interactive configuration wizard
+  start                                Start all services
+  stop                                 Stop all services
+  restart                              Restart all services
+  status                               Show container and application health
+  logs [service] [--tail N]            Follow or inspect service logs
+  update [--tag TAG]                   Backup and update from GitHub Releases
+  backup [--media] [--destination DIR] Create an application backup
+  restore BACKUP                       Restore after explicit confirmation
+  doctor                               Run system and container diagnostics
+  version                              Print the installed and application versions
+  uninstall                           Select a safe removal mode
+  help                                 Show this help
+
+Alias: bh
+EOF
+}
+
+load_env(){
+  [[ -f "$ENV_FILE" ]] || { red "No Beam Hermit installation found at $INSTALL_DIR."; exit 1; }
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+  COMPOSE_FILE="$INSTALL_DIR/docker-compose.yml"
+  [[ -f "$COMPOSE_FILE" ]] || { red "Compose file missing: $COMPOSE_FILE"; exit 1; }
+}
+
+compose(){
+  load_env
+  local profiles=()
+  [[ "${BEAMHERMIT_HTTPS:-0}" == 1 ]] && profiles+=(--profile https)
+  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "${profiles[@]}" "$@"
+}
+
+confirm(){
+  local prompt="$1" answer
+  read -r -p "$prompt " answer || true
+  [[ "$answer" =~ ^[Yy] ]]
+}
+
+remove_cli_links(){
+  local link target
+  for link in /usr/local/bin/beamhermit /usr/local/bin/bh; do
+    [[ -L "$link" ]] || continue
+    target="$(readlink -f -- "$link" 2>/dev/null || true)"
+    [[ "$target" == "$INSTALL_DIR/bin/beamhermit" ]] && rm -f -- "$link"
+  done
+  return 0
+}
+
+cmd_install(){
+  local script="$INSTALL_DIR/app/install.sh"
+  [[ -f "$script" ]] || script="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/install.sh"
+  [[ -f "$script" ]] || { red "Installer source is unavailable."; exit 1; }
+  bash "$script" --dir "$INSTALL_DIR" "$@"
+}
+
+cmd_setup(){
+  load_env
+  if [[ -f "$INSTALL_DIR/app/install.sh" ]]; then
+    bash "$INSTALL_DIR/app/install.sh" --dir "$INSTALL_DIR" --repair --advanced
+  else
+    red "The original installer is missing. Reinstall or repair from the downloaded source."
+    exit 1
+  fi
+}
+
+cmd_start(){ compose up -d; cmd_status; }
+cmd_stop(){ compose down --remove-orphans; green "Beam Hermit services stopped."; }
+cmd_restart(){ compose restart; cmd_status; }
+
+cmd_status(){
+  load_env
+  if ! docker info >/dev/null 2>&1; then red "Docker daemon is unavailable."; exit 1; fi
+  compose ps
+  local port="${BEAMHERMIT_PANEL_PORT:-3001}"
+  if curl -fsS "http://127.0.0.1:$port/api/health" 2>/dev/null; then
+    green "Application health: healthy"
+  else
+    red "Application health: unavailable"
+    return 1
+  fi
+}
+
+cmd_logs(){
+  load_env
+  local service="" tail="200"
+  while (($#)); do
+    case "$1" in
+      --tail) [[ $# -ge 2 ]] || { red "--tail requires a number."; exit 2; }; tail="$2"; shift 2;;
+      *) [[ -z "$service" ]] && service="$1" || { red "Unknown logs argument: $1"; exit 2; }; shift;;
+    esac
+  done
+  [[ "$tail" =~ ^[1-9][0-9]*$ ]] || { red "--tail must be a positive integer."; exit 2; }
+  if [[ -n "$service" ]]; then compose logs --tail "$tail" -f "$service"; else compose logs --tail "$tail" -f; fi
+}
+
+cmd_backup(){
+  load_env
+  local destination="$INSTALL_DIR/backups" include_media=0 name
+  while (($#)); do
+    case "$1" in
+      --media) include_media=1; shift;;
+      --destination) [[ $# -ge 2 ]] || { red "--destination requires a directory."; exit 2; }; destination="$2"; shift 2;;
+      *) red "Unknown backup option: $1"; exit 2;;
+    esac
+  done
+  mkdir -p "$destination"
+  name="beamhermit-backup-$(date +%Y%m%d-%H%M%S)-$$.tar.gz"
+  local temp="$destination/.${name}.tmp" stage db_backup="" panel_running=0 media_dir
+  stage="$(mktemp -d)"
+  CLEANUP_DIRS+=("$stage")
+  mkdir -p "$stage/config" "$stage/storage"
+  cp -a "$ENV_FILE" "$stage/config/beamhermit.env"
+  [[ -f "$INSTALL_DIR/config/Caddyfile" ]] && cp -a "$INSTALL_DIR/config/Caddyfile" "$stage/config/"
+  cp -a "$COMPOSE_FILE" "$stage/docker-compose.yml"
+  [[ -f "$INSTALL_DIR/VERSION" ]] && cp -a "$INSTALL_DIR/VERSION" "$stage/VERSION"
+  if [[ -n "${BEAMHERMIT_DATABASE_PATH:-}" && -f "$BEAMHERMIT_DATABASE_PATH" ]]; then
+    mkdir -p "$stage/storage/db"
+    if compose ps --status running -q panel 2>/dev/null | grep -q .; then panel_running=1; fi
+    if ((panel_running)); then
+      db_backup="$(docker compose exec -T panel node -e \
+        'const path = require("node:path"); const { randomUUID } = require("node:crypto"); const Database = require("better-sqlite3"); const file = process.env.NODEBASE_DATABASE_PATH || process.env.BEAMHERMIT_DATABASE_PATH; const out = path.join(path.dirname(file), `.beamhermit-backup-${randomUUID()}.sqlite`); const db = new Database(file); db.backup(out).then(() => { db.close(); process.stdout.write(out + "\n"); }).catch(error => { console.error(error); process.exit(1); });')"
+      CLEANUP_FILES+=("$db_backup")
+      cp -a "$db_backup" "$stage/storage/db/$(basename "$BEAMHERMIT_DATABASE_PATH")"
+      rm -f -- "$db_backup"
+      db_backup=""
+    else
+      cp -a "$BEAMHERMIT_DATABASE_PATH" "$stage/storage/db/"
+      for suffix in -wal -shm; do
+        [[ -f "$BEAMHERMIT_DATABASE_PATH$suffix" ]] && cp -a "$BEAMHERMIT_DATABASE_PATH$suffix" "$stage/storage/db/"
+      done
+    fi
+  else
+    red "Database file is missing at ${BEAMHERMIT_DATABASE_PATH:-<unset>}; refusing to create an incomplete backup."
+    return 1
+  fi
+  if ((include_media)) && [[ -n "${BEAMHERMIT_STORAGE_ROOT:-}" && -d "$BEAMHERMIT_STORAGE_ROOT" ]]; then
+    for media_dir in bots file-blobs videos; do
+      [[ -d "$BEAMHERMIT_STORAGE_ROOT/$media_dir" ]] && cp -a "$BEAMHERMIT_STORAGE_ROOT/$media_dir" "$stage/storage/"
+    done
+  fi
+  cat >"$stage/manifest.txt" <<EOF
+Beam Hermit backup
+created=$(date -u +%FT%TZ)
+include_media=$include_media
+EOF
+  tar -czf "$temp" -C "$stage" .
+  mv "$temp" "$destination/$name"
+  (cd "$destination" && sha256sum "$name" >"$name.sha256")
+  rm -rf -- "$stage"
+  green "Backup created: $destination/$name"
+}
+
+cmd_restore(){
+  load_env
+  local archive="${1:-}"
+  (($# == 1)) || { red "Usage: beamhermit restore BACKUP"; exit 2; }
+  [[ -n "$archive" && -f "$archive" ]] || { red "Restore requires an existing backup archive."; exit 2; }
+  [[ -f "$archive.sha256" ]] || { red "Backup checksum file is missing; refusing to restore."; exit 1; }
+  (cd "$(dirname -- "$archive")" && sha256sum -c "$(basename -- "$archive").sha256") >/dev/null 2>&1 \
+    || { red "Backup checksum is invalid; refusing to restore."; exit 1; }
+  tar -tzf "$archive" | awk 'BEGIN{bad=0} /^\//{bad=1} /(^|\/)\.\.(\/|$)/{bad=1} END{exit bad}' \
+    || { red "Backup archive contains unsafe paths or is invalid."; exit 1; }
+  tar -tvzf "$archive" | awk 'substr($1,1,1)!="d" && substr($1,1,1)!="-" {bad=1} END{exit bad}' \
+    || { red "Backup archive contains links or special files; refusing to restore."; exit 1; }
+  yellow "Restoration will replace Beam Hermit configuration and database data."
+  confirm "Restore this backup now? [y/N]" || { green "Restore cancelled."; return 0; }
+  local temp
+  temp="$(mktemp -d)"
+  CLEANUP_DIRS+=("$temp")
+  tar -xzf "$archive" -C "$temp"
+  [[ -f "$temp/config/beamhermit.env" ]] \
+    && grep -q '^BEAMHERMIT_SETUP_KEY=' "$temp/config/beamhermit.env" \
+    && grep -q '^BEAMHERMIT_ENCRYPTION_KEY=' "$temp/config/beamhermit.env" \
+    || { red "Backup has no valid Beam Hermit configuration."; rm -rf "$temp"; exit 1; }
+  awk -F= '
+    BEGIN {
+      count = split("NODE_ENV HOST PORT TRUST_PROXY BEAMHERMIT_SETUP_KEY BEAMHERMIT_ENCRYPTION_KEY RUNNER_TOKEN BEAMHERMIT_STORAGE_ROOT BEAMHERMIT_DATABASE_PATH BEAMHERMIT_BOT_ROOT BEAMHERMIT_BLOB_ROOT BEAMHERMIT_BACKUP_ROOT BEAMHERMIT_MAX_FILE_BYTES BEAMHERMIT_MAX_STORAGE_BYTES BEAMHERMIT_MAX_BOT_ZIP_BYTES BEAMHERMIT_SESSION_DAYS BEAMHERMIT_PANEL_PORT BEAMHERMIT_BIND_ADDRESS BEAMHERMIT_PANEL_CPUS BEAMHERMIT_PANEL_MEMORY BEAMHERMIT_MEDIA_CONCURRENCY BEAMHERMIT_DOMAIN BEAMHERMIT_HTTPS BEAMHERMIT_CONFIG_DIR NODEBASE_HOST_DATA_ROOT NODEBASE_STORAGE_ROOT NODEBASE_DATABASE_PATH NODEBASE_BOT_ROOT NODEBASE_BLOB_ROOT NODEBASE_BACKUP_ROOT NODEBASE_SETUP_KEY NODEBASE_ENCRYPTION_KEY FRONTEND_ORIGIN RUNNER_URL LOG_LEVEL DOCKER_GID", names, " ")
+      for (i = 1; i <= count; i++) allowed[names[i]] = 1
+      quote = sprintf("%c", 39)
+    }
+    {
+      key = $1
+      value = substr($0, length(key) + 2)
+      if (!(key in allowed) || key in seen) { bad = 1; next }
+      seen[key] = 1
+      if (substr(value, 1, 1) == quote && substr(value, length(value), 1) == quote) {
+        value = substr(value, 2, length(value) - 2)
+        if (value ~ /[\r]/) bad = 1
+      } else if (value ~ /[^A-Za-z0-9_./:+,=-]/) {
+        bad = 1
+      }
+    }
+    END { exit bad }
+  ' "$temp/config/beamhermit.env" \
+    || { red "Backup configuration contains unsupported keys or unsafe values."; rm -rf "$temp"; exit 1; }
+  [[ -f "$temp/storage/db/$(basename "${BEAMHERMIT_DATABASE_PATH:-beamhermit.sqlite}")" ]] \
+    || { red "Backup has no database file."; return 1; }
+  if [[ -f "${BEAMHERMIT_DATABASE_PATH:-}" ]]; then cmd_backup --destination "$INSTALL_DIR/backups"; fi
+  compose down --remove-orphans
+  cp -a "$ENV_FILE" "$ENV_FILE.pre-restore.$(date +%Y%m%d%H%M%S)"
+  cp -a "$temp/config/." "$INSTALL_DIR/config/"
+  local normalized_env="$INSTALL_DIR/config/beamhermit.env.restore"
+  awk \
+    -v storage="$BEAMHERMIT_STORAGE_ROOT" \
+    -v database="$BEAMHERMIT_DATABASE_PATH" \
+    -v bots="$BEAMHERMIT_BOT_ROOT" \
+    -v blobs="$BEAMHERMIT_BLOB_ROOT" \
+    -v backups="${BEAMHERMIT_BACKUP_ROOT:-$BEAMHERMIT_STORAGE_ROOT/backups}" \
+    -v config="$INSTALL_DIR/config" \
+    'BEGIN {
+      replacement["BEAMHERMIT_STORAGE_ROOT"] = storage
+      replacement["BEAMHERMIT_DATABASE_PATH"] = database
+      replacement["BEAMHERMIT_BOT_ROOT"] = bots
+      replacement["BEAMHERMIT_BLOB_ROOT"] = blobs
+      replacement["BEAMHERMIT_BACKUP_ROOT"] = backups
+      replacement["BEAMHERMIT_CONFIG_DIR"] = config
+      replacement["NODEBASE_HOST_DATA_ROOT"] = storage
+      replacement["NODEBASE_STORAGE_ROOT"] = storage
+      replacement["NODEBASE_DATABASE_PATH"] = database
+      replacement["NODEBASE_BOT_ROOT"] = bots
+      replacement["NODEBASE_BLOB_ROOT"] = blobs
+      replacement["NODEBASE_BACKUP_ROOT"] = backups
+    }
+    {
+      split_at = index($0, "=")
+      key = substr($0, 1, split_at - 1)
+      if (key in replacement) printf "%s='\''%s'\''\n", key, replacement[key]
+      else print
+    }' "$ENV_FILE" >"$normalized_env"
+  chmod 0600 "$normalized_env"
+  mv -- "$normalized_env" "$ENV_FILE"
+  [[ ! -f "$temp/config/Caddyfile" ]] || cp -a "$temp/config/Caddyfile" "$INSTALL_DIR/config/Caddyfile"
+  if [[ -d "$temp/storage/db" && -n "${BEAMHERMIT_DATABASE_PATH:-}" ]]; then
+    mkdir -p "$(dirname "$BEAMHERMIT_DATABASE_PATH")"
+    cp -a "$temp/storage/db/." "$(dirname "$BEAMHERMIT_DATABASE_PATH")/"
+  fi
+  if [[ -n "${BEAMHERMIT_STORAGE_ROOT:-}" && -d "$temp/storage" && -f "$temp/manifest.txt" ]] \
+    && grep -q '^include_media=1$' "$temp/manifest.txt"; then
+    mkdir -p "$BEAMHERMIT_STORAGE_ROOT"
+    [[ -d "$temp/storage/bots" ]] && cp -a "$temp/storage/bots" "$BEAMHERMIT_STORAGE_ROOT/"
+    [[ -d "$temp/storage/file-blobs" ]] && cp -a "$temp/storage/file-blobs" "$BEAMHERMIT_STORAGE_ROOT/"
+    [[ -d "$temp/storage/videos" ]] && cp -a "$temp/storage/videos" "$BEAMHERMIT_STORAGE_ROOT/"
+  fi
+  rm -rf -- "$temp"
+  compose up -d
+  cmd_status
+}
+
+cmd_update(){
+  load_env
+  local tag=""
+  while (($#)); do
+    case "$1" in
+      --tag) [[ $# -ge 2 ]] || { red "--tag requires a release tag."; exit 2; }; tag="$2"; shift 2;;
+      *) red "Unknown update option: $1"; exit 2;;
+    esac
+  done
+  cmd_backup --destination "$INSTALL_DIR/backups"
+  local args=(--dir "$INSTALL_DIR" --repair --yes)
+  [[ -n "$tag" ]] && args+=(--tag "$tag")
+  cmd_install "${args[@]}"
+}
+
+cmd_doctor(){
+  load_env
+  local failures=0 storage="${BEAMHERMIT_STORAGE_ROOT:-}" port="${BEAMHERMIT_PANEL_PORT:-3001}" free_kb=""
+  echo "Beam Hermit doctor"
+  if ! command -v docker >/dev/null 2>&1; then
+    red "Docker is not installed; run the installer or install Docker Engine."
+    ((failures+=1))
+  elif ! docker info >/dev/null 2>&1; then
+    red "Docker daemon is unavailable; start it with: sudo systemctl enable --now docker"
+    ((failures+=1))
+  else
+    green "Docker daemon: available"
+  fi
+  if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    red "Docker Compose is unavailable; install the Docker Compose plugin."
+    ((failures+=1))
+  else
+    green "Docker Compose: available"
+    if compose config --quiet; then green "Compose configuration: valid"
+    else red "Compose configuration is invalid; inspect $ENV_FILE and $COMPOSE_FILE."; ((failures+=1)); fi
+  fi
+  if [[ -r "$ENV_FILE" && "$(stat -c '%a' "$ENV_FILE" 2>/dev/null)" == 600 ]]; then
+    green "Configuration: readable with mode 0600"
+  else
+    red "Configuration is missing, unreadable, or not protected with mode 0600."
+    ((failures+=1))
+  fi
+  if [[ -d "$storage" ]]; then
+    df -h "$storage" 2>/dev/null || { red "Storage filesystem could not be inspected."; ((failures+=1)); }
+    free_kb="$(df -Pk "$storage" 2>/dev/null | awk 'NR==2{print $4}')"
+    if [[ "$free_kb" =~ ^[0-9]+$ ]] && ((free_kb < 1048576)); then
+      red "Less than 1 GiB is free on the storage filesystem; free disk space before uploads."
+      ((failures+=1))
+    fi
+  else
+    red "Storage directory is missing: $storage"
+    ((failures+=1))
+  fi
+  if command -v curl >/dev/null 2>&1 && curl -fsSI --connect-timeout 5 https://api.github.com >/dev/null 2>&1; then
+    green "Network: GitHub is reachable"
+  else
+    yellow "Network: GitHub is unreachable; release updates may fail"
+  fi
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    compose ps
+    if compose ps --status running -q runner 2>/dev/null | grep -q .; then
+      green "Runner container: running"
+    else
+      red "Runner container is not running; inspect runner logs and Docker socket access."
+      ((failures+=1))
+    fi
+    if [[ "${BEAMHERMIT_HTTPS:-0}" == 1 ]]; then
+      if compose ps --status running -q https 2>/dev/null | grep -q .; then
+        green "HTTPS proxy: running"
+      else
+        red "HTTPS proxy is not running; verify the domain and ports 80/443."
+        ((failures+=1))
+      fi
+    fi
+    if compose ps --status running -q panel 2>/dev/null | grep -q .; then
+      if compose exec -T panel node -e \
+        'const Database=require("better-sqlite3"); const file=process.env.NODEBASE_DATABASE_PATH||process.env.BEAMHERMIT_DATABASE_PATH; const db=new Database(file,{readonly:true}); db.prepare("SELECT 1").get(); db.close();' >/dev/null 2>&1; then
+        green "Database: SQLite connection succeeded"
+      else
+        red "Database: panel could not query SQLite; inspect panel logs and storage permissions."
+        ((failures+=1))
+      fi
+    else
+      yellow "Database: skipped because the panel container is not running"
+    fi
+  fi
+  if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+    green "Application API: healthy"
+  else
+    red "Application API is unavailable; inspect panel logs and verify port $port."
+    if command -v ss >/dev/null 2>&1 && ss -ltnp "( sport = :$port )" 2>/dev/null | tail -n +2 | grep -q .; then
+      red "Port $port is occupied while the application health check fails; check for a port conflict."
+    fi
+    ((failures+=1))
+  fi
+  if ((failures)); then
+    red "Doctor found $failures issue(s); resolve the errors above and run bh doctor again."
+    return 1
+  fi
+  green "Doctor checks completed."
+}
+
+cmd_version(){
+  if [[ -f "$INSTALL_DIR/VERSION" ]]; then printf 'Beam Hermit %s\n' "$(cat "$INSTALL_DIR/VERSION")"; else echo "Beam Hermit source/development"; fi
+  if [[ -f "$ENV_FILE" ]]; then echo "Installation: $INSTALL_DIR"; fi
+}
+
+cmd_uninstall(){
+  INSTALL_DIR="$(realpath -m -- "$INSTALL_DIR")"
+  case "$INSTALL_DIR" in /|/usr|/etc|/home|/root|/opt|/usr/*|/etc/*|/home/*|/root/*)
+    red "Refusing to uninstall from a protected system directory."
+    exit 1
+    ;;
+  esac
+  ENV_FILE="$INSTALL_DIR/config/beamhermit.env"
+  load_env
+  local storage_root="${BEAMHERMIT_STORAGE_ROOT:-$INSTALL_DIR/storage}" external_storage
+  storage_root="$(realpath -m -- "$storage_root")"
+  if [[ "$storage_root" == "$INSTALL_DIR" || "$storage_root" == "$INSTALL_DIR/"* ]]; then
+    external_storage=""
+  else
+    [[ "$storage_root" != "/" && "$INSTALL_DIR" != "$storage_root/"* ]] \
+      || { red "Refusing unsafe overlapping install and storage paths."; exit 1; }
+    external_storage="$storage_root"
+  fi
+  echo "Beam Hermit uninstall"
+  echo "  1) Remove containers and application, preserve data"
+  echo "  2) Remove application and configuration, preserve data"
+  echo "  3) Remove everything including persistent data"
+  echo "  4) Cancel"
+  [[ -t 0 ]] || { red "Uninstall requires an interactive terminal."; exit 2; }
+  read -r -p "Select [4]: " choice || { green "Uninstall cancelled."; return 0; }
+  choice="${choice:-4}"
+  case "$choice" in
+    1)
+      confirm "Remove containers and application source while preserving all data? [y/N]" || { green "Uninstall cancelled."; return 0; }
+      compose down --remove-orphans
+      rm -rf "$INSTALL_DIR/app"
+      remove_cli_links
+      green "Containers and application removed. Data remains at $storage_root."
+      ;;
+    2)
+      confirm "Remove containers, application source, and configuration while preserving data? [y/N]" || { green "Uninstall cancelled."; return 0; }
+      compose down --remove-orphans
+      rm -rf "$INSTALL_DIR/app" "$INSTALL_DIR/config"
+      remove_cli_links
+      green "Application and configuration removed. Data remains at $storage_root."
+      ;;
+    3)
+      yellow "This permanently deletes containers, configuration, database, media, and backups."
+      printf '  Installation: %s\n  Storage:      %s\n' "$INSTALL_DIR" "$storage_root"
+      confirm "Type YES to delete all Beam Hermit data: " || { green "Uninstall cancelled."; return 0; }
+      read -r -p "Confirmation: " confirm_text || { green "Uninstall cancelled."; return 0; }
+      [[ "$confirm_text" == "YES" ]] || { green "Uninstall cancelled."; return 0; }
+      compose down --remove-orphans --volumes
+      rm -rf -- "$INSTALL_DIR"
+      [[ -z "$external_storage" ]] || rm -rf -- "$external_storage"
+      remove_cli_links
+      green "Beam Hermit and all persistent installation data were removed."
+      ;;
+    *) green "Uninstall cancelled."; ;;
+  esac
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  install) cmd_install "$@";;
+  setup) cmd_setup "$@";;
+  start) cmd_start "$@";;
+  stop) cmd_stop "$@";;
+  restart) cmd_restart "$@";;
+  status) cmd_status "$@";;
+  logs) cmd_logs "$@";;
+  update) cmd_update "$@";;
+  backup) cmd_backup "$@";;
+  restore) cmd_restore "$@";;
+  doctor) cmd_doctor "$@";;
+  version) cmd_version "$@";;
+  uninstall) cmd_uninstall "$@";;
+  help|-h|--help) usage;;
+  *) red "Unknown command: $cmd"; usage; exit 2;;
+esac

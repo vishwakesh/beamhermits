@@ -20,11 +20,11 @@ test('path and filename policy rejects traversal and unsafe entry points', () =>
   assert.equal(safeFilename('../../My file.txt'),'My file.txt');
 });
 
-test('ZIP extraction rejects traversal entries and removes partial output', async () => {
+test('ZIP extraction rejects symlink entries and removes partial output', async () => {
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'nodebase-zip-test-'));
   const zipPath=path.join(temp,'bad.zip'); const destination=path.join(temp,'extract');
   const output=(await import('node:fs')).createWriteStream(zipPath);
-  const zip=archiver('zip'); zip.pipe(output); zip.append('owned',{name:'../escape.txt'}); await zip.finalize(); await once(output,'close');
+  const zip=archiver('zip'); zip.pipe(output); zip.symlink('escape.txt','../outside.txt'); await zip.finalize(); await once(output,'close');
   await assert.rejects(()=>safeExtractZip(zipPath,destination));
   await assert.rejects(()=>fs.stat(path.join(temp,'escape.txt')));
   await assert.rejects(()=>fs.stat(destination));

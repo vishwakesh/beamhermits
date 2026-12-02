@@ -43,6 +43,12 @@ test('private endpoints require an authenticated session', async () => {
   assert.equal(res.statusCode, 401);
 });
 
+test('same-origin requests on an unconfigured host are served without granting cross-origin access', async () => {
+  const res = await app.inject({ method: 'GET', url: '/api/auth/csrf', headers: { origin: 'http://vps-host.example:3001' } });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers['access-control-allow-origin'], undefined);
+});
+
 test('mutating requests require a matching CSRF token', async () => {
   const res = await app.inject({ method: 'POST', url: '/api/files/folders', headers: { cookie, 'content-type': 'application/json' }, payload: { name: 'Nope', parentId: null } });
   assert.equal(res.statusCode, 403);
@@ -263,6 +269,15 @@ test('WATCH creates private rooms, issues scoped invitations, joins guests, and 
   const roomId = created.json().room.id;
   assert.equal(created.json().video.delivery, 'progressive');
   assert.equal(created.json().room.visibility, 'discoverable_private');
+  const settings = await app.inject({
+    method: 'PATCH', url: `/api/watch/rooms/${roomId}`,
+    headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' },
+    payload: { title: 'Updated private test room', participantLimit: 8, chatEnabled: false },
+  });
+  assert.equal(settings.statusCode, 200, settings.body);
+  assert.equal(settings.json().room.title, 'Updated private test room');
+  assert.equal(settings.json().room.participantLimit, 8);
+  assert.equal(settings.json().room.chatEnabled, false);
 
   const invitation = await app.inject({
     method: 'POST', url: `/api/watch/rooms/${roomId}/invitations`,
@@ -280,7 +295,7 @@ test('WATCH creates private rooms, issues scoped invitations, joins guests, and 
 
   const preview = await app.inject({ method: 'POST', url: '/api/watch/invitations/resolve', headers: { cookie: `nb_csrf=${csrf}`, 'x-csrf-token': csrf, 'content-type': 'application/json' }, payload: { token } });
   assert.equal(preview.statusCode, 200, preview.body);
-  assert.equal(preview.json().room.title, 'Private test room');
+  assert.equal(preview.json().room.title, 'Updated private test room');
 
   const joinAttempts = await Promise.all([1, 2].map((n) => app.inject({
     method: 'POST', url: '/api/watch/invitations/join',

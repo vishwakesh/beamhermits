@@ -1,10 +1,8 @@
 import crypto from 'node:crypto';
-import { promisify } from 'node:util';
 import path from 'node:path';
 import fs from 'node:fs';
 import { config, encryptionKeyBytes } from './config.js';
 
-const scrypt = promisify(crypto.scrypt);
 const SESSION_COOKIE = 'nb_session';
 const CSRF_COOKIE = 'nb_csrf';
 export { SESSION_COOKIE, CSRF_COOKIE };
@@ -18,7 +16,9 @@ export function safeEqual(a: string, b: string) {
 
 export async function hashPassword(password: string) {
   const salt = crypto.randomBytes(16);
-  const result = await scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }) as Buffer;
+  const result = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, derivedKey) => error ? reject(error) : resolve(derivedKey));
+  });
   return `scrypt$${salt.toString('base64')}$${result.toString('base64')}`;
 }
 export async function verifyPassword(password: string, stored: string) {
@@ -26,7 +26,9 @@ export async function verifyPassword(password: string, stored: string) {
     const [kind, saltB64, hashB64] = stored.split('$');
     if (kind !== 'scrypt' || !saltB64 || !hashB64) return false;
     const salt = Buffer.from(saltB64, 'base64'); const expected = Buffer.from(hashB64, 'base64');
-    const candidate = await scrypt(password, salt, expected.length, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }) as Buffer;
+    const candidate = await new Promise<Buffer>((resolve, reject) => {
+      crypto.scrypt(password, salt, expected.length, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, derivedKey) => error ? reject(error) : resolve(derivedKey));
+    });
     return expected.length === candidate.length && crypto.timingSafeEqual(expected, candidate);
   } catch { return false; }
 }

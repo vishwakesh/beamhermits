@@ -1,0 +1,39 @@
+name: Beam Hermit release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare release archive
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar \
+            --exclude=.git \
+            --exclude=dist \
+            --exclude=node_modules \
+            --exclude=frontend/node_modules \
+            --exclude=frontend/dist \
+            --exclude=backend/dist \
+            --exclude=runner/dist \
+            --exclude=agent/dist \
+            -czf "dist/beamhermit-${GITHUB_REF_NAME}.tar.gz" .
+          (cd dist && sha256sum "beamhermit-${GITHUB_REF_NAME}.tar.gz" > "beamhermit-${GITHUB_REF_NAME}.tar.gz.sha256")
+          cp install.sh dist/install.sh
+          chmod 0644 dist/install.sh
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/beamhermit-${{ github.ref_name }}.tar.gz
+            dist/beamhermit-${{ github.ref_name }}.tar.gz.sha256
+            dist/install.sh

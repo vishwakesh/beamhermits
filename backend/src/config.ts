@@ -1,5 +1,8 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import path from 'node:path';
+
+const rootEnvPath = path.resolve(process.cwd(), process.cwd().endsWith(path.sep + 'backend') ? '../.env' : '.env');
+if (process.env.NODE_ENV !== 'test') dotenv.config({ path: rootEnvPath });
 
 const int = (value: string | undefined, fallback: number, min: number, max: number) => {
   const n = Number(value ?? fallback);
@@ -10,16 +13,16 @@ export const config = {
   host: process.env.HOST ?? '0.0.0.0',
   port: int(process.env.PORT, 3001, 1, 65535),
   nodeEnv: process.env.NODE_ENV ?? 'development',
-  setupKey: process.env.NODEBASE_SETUP_KEY ?? '',
-  encryptionKey: process.env.NODEBASE_ENCRYPTION_KEY ?? '',
-  storageRoot: path.resolve(process.env.NODEBASE_STORAGE_ROOT ?? '/srv/nodebase/data'),
-  databasePath: path.resolve(process.env.NODEBASE_DATABASE_PATH ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? '/srv/nodebase/data', 'db', 'nodebase.sqlite')),
-  botRoot: path.resolve(process.env.NODEBASE_BOT_ROOT ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? '/srv/nodebase/data', 'bots')),
-  blobRoot: path.resolve(process.env.NODEBASE_BLOB_ROOT ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? '/srv/nodebase/data', 'file-blobs')),
-  backupRoot: path.resolve(process.env.NODEBASE_BACKUP_ROOT ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? '/srv/nodebase/data', 'backups')),
-  maxFileBytes: int(process.env.NODEBASE_MAX_FILE_BYTES, 1_073_741_824, 1_048_576, 20_000_000_000),
-  maxStorageBytes: int(process.env.NODEBASE_MAX_STORAGE_BYTES, 107_374_182_400, 1_048_576, Number.MAX_SAFE_INTEGER),
-  maxBotUploadBytes: int(process.env.NODEBASE_MAX_BOT_ZIP_BYTES, 262_144_000, 1_048_576, 2_000_000_000),
+  setupKey: process.env.NODEBASE_SETUP_KEY ?? process.env.BEAMHERMIT_SETUP_KEY ?? '',
+  encryptionKey: process.env.NODEBASE_ENCRYPTION_KEY ?? process.env.BEAMHERMIT_ENCRYPTION_KEY ?? '',
+  storageRoot: path.resolve(process.env.NODEBASE_STORAGE_ROOT ?? process.env.BEAMHERMIT_STORAGE_ROOT ?? '/srv/nodebase/data'),
+  databasePath: path.resolve(process.env.NODEBASE_DATABASE_PATH ?? process.env.BEAMHERMIT_DATABASE_PATH ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? process.env.BEAMHERMIT_STORAGE_ROOT ?? '/srv/nodebase/data', 'db', 'nodebase.sqlite')),
+  botRoot: path.resolve(process.env.NODEBASE_BOT_ROOT ?? process.env.BEAMHERMIT_BOT_ROOT ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? process.env.BEAMHERMIT_STORAGE_ROOT ?? '/srv/nodebase/data', 'bots')),
+  blobRoot: path.resolve(process.env.NODEBASE_BLOB_ROOT ?? process.env.BEAMHERMIT_BLOB_ROOT ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? process.env.BEAMHERMIT_STORAGE_ROOT ?? '/srv/nodebase/data', 'file-blobs')),
+  backupRoot: path.resolve(process.env.NODEBASE_BACKUP_ROOT ?? process.env.BEAMHERMIT_BACKUP_ROOT ?? path.join(process.env.NODEBASE_STORAGE_ROOT ?? process.env.BEAMHERMIT_STORAGE_ROOT ?? '/srv/nodebase/data', 'backups')),
+  maxFileBytes: int(process.env.NODEBASE_MAX_FILE_BYTES ?? process.env.BEAMHERMIT_MAX_FILE_BYTES, 1_073_741_824, 1_048_576, 20_000_000_000),
+  maxStorageBytes: int(process.env.NODEBASE_MAX_STORAGE_BYTES ?? process.env.BEAMHERMIT_MAX_STORAGE_BYTES, 107_374_182_400, 1_048_576, Number.MAX_SAFE_INTEGER),
+  maxBotUploadBytes: int(process.env.NODEBASE_MAX_BOT_ZIP_BYTES ?? process.env.BEAMHERMIT_MAX_BOT_ZIP_BYTES, 262_144_000, 1_048_576, 2_000_000_000),
   sessionDays: int(process.env.NODEBASE_SESSION_DAYS, 7, 1, 90),
   frontendOrigin: process.env.FRONTEND_ORIGIN ?? '',
   smtpHost: process.env.SMTP_HOST ?? '',

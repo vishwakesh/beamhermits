@@ -1,13 +1,17 @@
 services:
   panel:
     build:
-      context: .
+      context: ./app
       dockerfile: Dockerfile
       target: panel
     restart: unless-stopped
     init: true
     expose:
       - "3001"
+    ports:
+      - "${BEAMHERMIT_BIND_ADDRESS:-0.0.0.0}:${BEAMHERMIT_PANEL_PORT:-3001}:3001"
+    mem_limit: "${BEAMHERMIT_PANEL_MEMORY:-1g}"
+    cpus: "${BEAMHERMIT_PANEL_CPUS:-1.0}"
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
@@ -24,6 +28,13 @@ services:
       NODEBASE_MAX_STORAGE_BYTES: ${NODEBASE_MAX_STORAGE_BYTES:-107374182400}
       NODEBASE_MAX_BOT_ZIP_BYTES: ${NODEBASE_MAX_BOT_ZIP_BYTES:-262144000}
       NODEBASE_SESSION_DAYS: ${NODEBASE_SESSION_DAYS:-7}
+      BEAMHERMIT_SETUP_KEY: ${BEAMHERMIT_SETUP_KEY:-}
+      BEAMHERMIT_ENCRYPTION_KEY: ${BEAMHERMIT_ENCRYPTION_KEY:-}
+      BEAMHERMIT_STORAGE_ROOT: ${BEAMHERMIT_STORAGE_ROOT:-/srv/nodebase/data}
+      BEAMHERMIT_DATABASE_PATH: ${BEAMHERMIT_DATABASE_PATH:-/srv/nodebase/data/db/nodebase.sqlite}
+      BEAMHERMIT_BOT_ROOT: ${BEAMHERMIT_BOT_ROOT:-/srv/nodebase/data/bots}
+      BEAMHERMIT_BLOB_ROOT: ${BEAMHERMIT_BLOB_ROOT:-/srv/nodebase/data/file-blobs}
+      BEAMHERMIT_BACKUP_ROOT: ${BEAMHERMIT_BACKUP_ROOT:-/srv/nodebase/data/backups}
       RUNNER_URL: http://runner:3099
       RUNNER_TOKEN: ${RUNNER_TOKEN:?Set RUNNER_TOKEN in Coolify}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?Set FRONTEND_ORIGIN to the panel HTTPS origin in Coolify}
@@ -50,7 +61,7 @@ services:
 
   runner:
     build:
-      context: .
+      context: ./app
       dockerfile: Dockerfile
       target: runner
     restart: unless-stopped
@@ -60,6 +71,8 @@ services:
       - /tmp:size=32m,mode=1777
     expose:
       - "3099"
+    mem_limit: "${BEAMHERMIT_RUNNER_MEMORY:-1g}"
+    cpus: "${BEAMHERMIT_RUNNER_CPUS:-1.0}"
     environment:
       NODE_ENV: production
       RUNNER_HOST: 0.0.0.0
@@ -84,6 +97,29 @@ services:
       retries: 3
       start_period: 10s
 
+  https:
+      image: caddy:2.10-alpine
+      profiles: ["https"]
+      restart: unless-stopped
+      mem_limit: 256m
+      cpus: 0.5
+      ports:
+        - "80:80"
+        - "443:443"
+      environment:
+        BEAMHERMIT_DOMAIN: ${BEAMHERMIT_DOMAIN:-localhost}
+        BEAMHERMIT_ACME_EMAIL: ${BEAMHERMIT_ACME_EMAIL:-}
+      volumes:
+        - ${BEAMHERMIT_CONFIG_DIR:-./config}/Caddyfile:/etc/caddy/Caddyfile:ro
+        - caddy_data:/data
+        - caddy_config:/config
+      networks:
+        - default
+
 networks:
   runner-private:
     internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:

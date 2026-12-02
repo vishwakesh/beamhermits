@@ -25,10 +25,10 @@ import { EmailDeliveryUnavailableError, isEmailDeliveryConfigured, sendTransacti
 
 if (config.nodeEnv === 'production') {
   const invalid: string[] = [];
-  if (config.setupKey.length < 32 || /^replace[-_]/i.test(config.setupKey)) invalid.push('NODEBASE_SETUP_KEY (use at least 32 random characters)');
-  if (!config.encryptionKey || !/^[A-Za-z0-9+/]+={0,2}$/.test(config.encryptionKey) || Buffer.from(config.encryptionKey, 'base64').length !== 32) invalid.push('NODEBASE_ENCRYPTION_KEY (base64-encoded 32-byte key required)');
+  if (config.setupKey.length < 32 || /^replace[-_]/i.test(config.setupKey)) invalid.push('BEAMHERMIT_SETUP_KEY (use at least 32 random characters)');
+  if (!config.encryptionKey || !/^[A-Za-z0-9+/]+={0,2}$/.test(config.encryptionKey) || Buffer.from(config.encryptionKey, 'base64').length !== 32) invalid.push('BEAMHERMIT_ENCRYPTION_KEY (base64-encoded 32-byte key required)');
   if (config.runnerToken && (config.runnerToken.length < 32 || /^replace[-_]/i.test(config.runnerToken))) invalid.push('RUNNER_TOKEN (use at least 32 random characters)');
-  if (invalid.length) throw new Error(`Unsafe NODEBASE production configuration: ${invalid.join(', ')}.`);
+  if (invalid.length) throw new Error(`Unsafe Beam Hermit production configuration: ${invalid.join(', ')}.`);
 }
 
 interface Admin { id: string; username: string; email: string; display_name: string; platform_role: 'platform_admin' | 'member'; account_status: 'active' | 'suspended'; email_verified_at: string | null; }
@@ -49,7 +49,7 @@ await app.register(cors, {
   credentials: true,
   origin(origin, callback) {
     const allowed = new Set([config.frontendOrigin, 'http://127.0.0.1:5173', 'http://localhost:5173'].filter(Boolean));
-    if (!origin || allowed.has(origin)) callback(null, true); else callback(new Error('Origin is not allowed by CORS.'), false);
+    if (!origin || allowed.has(origin)) callback(null, true); else callback(null, false);
   },
 });
 await app.register(rateLimit, { max: 180, timeWindow: '1 minute' });
@@ -90,13 +90,14 @@ app.addHook('onRequest', async (request, reply) => {
 });
 
 app.setErrorHandler((error, request, reply) => {
-  if ((error as any).validation) return reply.code(400).send({ error: { code: 'VALIDATION_ERROR', message: error.message } });
-  if ((error as any).statusCode === 413 || error.message?.toLowerCase().includes('file too large')) return reply.code(413).send({ error: { code: 'UPLOAD_TOO_LARGE', message: 'The upload exceeds the configured file-size limit.' } });
+  const err = error as Error & { validation?: unknown; statusCode?: number; code?: string };
+  if (err.validation) return reply.code(400).send({ error: { code: 'VALIDATION_ERROR', message: err.message } });
+  if (err.statusCode === 413 || err.message?.toLowerCase().includes('file too large')) return reply.code(413).send({ error: { code: 'UPLOAD_TOO_LARGE', message: 'The upload exceeds the configured file-size limit.' } });
   request.log.error({ err: error, requestId: request.id }, 'Request failed');
-  const status = Number((error as any).statusCode) >= 400 && Number((error as any).statusCode) < 600 ? Number((error as any).statusCode) : 500;
-  const knownOperationalCode = ['EMAIL_UNAVAILABLE', 'EMAIL_DELIVERY_FAILED'].includes(String((error as any).code ?? ''));
-  const safeMessage = status >= 500 && !knownOperationalCode ? 'The server could not complete this request.' : error.message;
-  const code = typeof (error as any).code === 'string' ? (error as any).code : status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR';
+  const status = Number(err.statusCode) >= 400 && Number(err.statusCode) < 600 ? Number(err.statusCode) : 500;
+  const knownOperationalCode = ['EMAIL_UNAVAILABLE', 'EMAIL_DELIVERY_FAILED'].includes(String(err.code ?? ''));
+  const safeMessage = status >= 500 && !knownOperationalCode ? 'The server could not complete this request.' : err.message;
+  const code = typeof err.code === 'string' ? err.code : status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR';
   return reply.code(status).send({ error: { code, message: safeMessage, requestId: request.id } });
 });
 
@@ -184,7 +185,7 @@ function safeEmailHtml(value: string) { const entities: Record<string,string> = 
 const setupSchema = z.object({ setupKey: z.string().min(1), username: z.string().min(3).max(40).regex(/^[a-zA-Z0-9_.-]+$/), email: z.string().email().max(254), displayName: z.string().min(1).max(80), password: z.string().min(12).max(128), passwordConfirmation: z.string().min(12).max(128).optional() }).refine(v => !v.passwordConfirmation || v.password === v.passwordConfirmation, { path: ['passwordConfirmation'], message: 'Passwords do not match.' });
 app.post('/api/auth/setup', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (request, reply) => {
   const body = parseBody(setupSchema, request.body);
-  if (!isSafeSetupKey(body.setupKey)) throw forbidden('The one-time setup key is incorrect. Configure NODEBASE_SETUP_KEY on the server.');
+  if (!isSafeSetupKey(body.setupKey)) throw forbidden('The one-time setup key is incorrect. Configure BEAMHERMIT_SETUP_KEY on the server.');
   if ((db.prepare('SELECT COUNT(*) AS c FROM admin').get() as any).c > 0) throw conflict('Initial setup has already been completed.');
   const passwordHash = await hashPassword(body.password); const id = randomUUID(); const now = nowIso();
   try {
@@ -199,7 +200,7 @@ app.post('/api/auth/setup', { config: { rateLimit: { max: 5, timeWindow: '1 minu
     throw conflict('That username or email is already in use.');
   }
   createSession(request, reply, id);
-  addActivity('security', 'NODEBASE administrator created', { username: body.username });
+  addActivity('security', 'Beam Hermit administrator created', { username: body.username });
   return { user: { id, username: body.username, email: body.email, displayName: body.displayName, platformRole: 'platform_admin' } };
 });
 function createSession(request: FastifyRequest, reply: FastifyReply, userId: string) {
@@ -263,9 +264,9 @@ app.post('/api/auth/register', { config: { rateLimit: { max: 3, timeWindow: '1 h
     const verifyUrl = `${config.frontendOrigin}/verify-email?token=${encodeURIComponent(token)}`;
     await sendTransactionalEmail({
       to: normalizedEmail,
-      subject: 'Verify your NODEBASE account',
-      text: `Welcome to NODEBASE. Verify your email within 24 hours: ${verifyUrl}`,
-      html: `<p>Welcome to NODEBASE.</p><p><a href="${safeEmailHtml(verifyUrl)}">Verify your email address</a>. This link expires in 24 hours.</p>`,
+      subject: 'Verify your Beam Hermit account',
+      text: `Welcome to Beam Hermit. Verify your email within 24 hours: ${verifyUrl}`,
+      html: `<p>Welcome to Beam Hermit.</p><p><a href="${safeEmailHtml(verifyUrl)}">Verify your email address</a>. This link expires in 24 hours.</p>`,
     });
   } catch (error) {
     // A failed mail send must not leave an account that cannot complete verification.
@@ -328,7 +329,7 @@ app.post('/api/auth/resend-verification', { config: { rateLimit: { max: 3, timeW
   })();
   const verifyUrl = `${config.frontendOrigin}/verify-email?token=${encodeURIComponent(token)}`;
   try {
-    await sendTransactionalEmail({ to:user.email, subject:'Verify your NODEBASE account', text:`Verify your NODEBASE email within 24 hours: ${verifyUrl}`, html:`<p><a href="${safeEmailHtml(verifyUrl)}">Verify your NODEBASE email address</a>. This link expires in 24 hours.</p>` });
+    await sendTransactionalEmail({ to:user.email, subject:'Verify your Beam Hermit account', text:`Verify your Beam Hermit email within 24 hours: ${verifyUrl}`, html:`<p><a href="${safeEmailHtml(verifyUrl)}">Verify your Beam Hermit email address</a>. This link expires in 24 hours.</p>` });
   } catch (error) {
     db.prepare('DELETE FROM email_verification_tokens WHERE user_id=?').run(user.id);
     request.log.error({ err:error, requestId:request.id }, 'Verification email could not be resent');
@@ -860,13 +861,15 @@ app.get('/api/bots/:id/environment', async (request) => {
 app.put('/api/bots/:id/environment', async (request) => {
   const { id } = request.params as { id: string }; requireBot(id);
   const body = parseBody(z.object({ set: z.array(z.object({ key: z.string().min(1).max(128), value: z.string().max(16_384) })).max(100).default([]), remove: z.array(z.string().min(1).max(128)).max(100).default([]) }), request.body);
-  for (const item of body.set) if (!validEnvKey(item.key)) throw badRequest(`Environment variable name is invalid or reserved: ${item.key}`);
-  for (const key of body.remove) if (!validEnvKey(key)) throw badRequest(`Environment variable name is invalid or reserved: ${key}`);
+  const set = body.set ?? [];
+  const remove = body.remove ?? [];
+  for (const item of set) if (!validEnvKey(item.key)) throw badRequest(`Environment variable name is invalid or reserved: ${item.key}`);
+  for (const key of remove) if (!validEnvKey(key)) throw badRequest(`Environment variable name is invalid or reserved: ${key}`);
   const transaction = db.transaction(() => {
-    for (const item of body.set) db.prepare(`INSERT INTO bot_env (bot_id,key,encrypted_value,updated_at) VALUES (?,?,?,?) ON CONFLICT(bot_id,key) DO UPDATE SET encrypted_value=excluded.encrypted_value,updated_at=excluded.updated_at`).run(id, item.key, encryptSecret(item.value), nowIso());
-    for (const key of body.remove) db.prepare('DELETE FROM bot_env WHERE bot_id=? AND key=?').run(id,key);
+    for (const item of set) db.prepare(`INSERT INTO bot_env (bot_id,key,encrypted_value,updated_at) VALUES (?,?,?,?) ON CONFLICT(bot_id,key) DO UPDATE SET encrypted_value=excluded.encrypted_value,updated_at=excluded.updated_at`).run(id, item.key, encryptSecret(item.value), nowIso());
+    for (const key of remove) db.prepare('DELETE FROM bot_env WHERE bot_id=? AND key=?').run(id,key);
   }); transaction();
-  addActivity('bot', 'Updated environment variables', { botId: id, changed: body.set.map(e=>e.key), removed: body.remove });
+  addActivity('bot', 'Updated environment variables', { botId: id, changed: set.map(e=>e.key), removed: remove });
   return { ok: true, variables: (db.prepare('SELECT key,updated_at FROM bot_env WHERE bot_id=? ORDER BY key').all(id) as any[]).map(r=>({ key:r.key,isSet:true,updatedAt:r.updated_at })) };
 });
 
@@ -1167,8 +1170,10 @@ function sendWatchMedia(roomId: string, request: FastifyRequest, reply: FastifyR
   let start = 0;
   let end = stat.size - 1;
   let status: 200 | 206 = 200;
-  const rangeHeader = request.headers.range;
-  const ifRange = request.headers['if-range'];
+  const rangeHeaderValue = request.headers.range;
+  const rangeHeader = Array.isArray(rangeHeaderValue) ? rangeHeaderValue[0] : rangeHeaderValue;
+  const ifRangeValue = request.headers['if-range'];
+  const ifRange = Array.isArray(ifRangeValue) ? ifRangeValue[0] : ifRangeValue;
 
   // If-Range prevents combining a stale partial response with a changed object.
   // This endpoint intentionally does not expose an entity tag for private media;
@@ -1278,7 +1283,7 @@ app.get('/api/watch/rooms/:id', async (request) => { const {id}=request.params a
 app.post('/api/watch/rooms/:id/invitations', async (request,reply) => {
   const {id}=request.params as {id:string}; requireWatchOwner(id,request.admin!.id);
   const body=parseBody(z.object({expiresInHours:z.number().int().min(1).max(168).default(24),maxUses:z.number().int().min(1).max(500).default(20)}),request.body);
-  const token=randomToken(32); const inviteId=randomUUID(); const created=nowIso(); const expires=new Date(Date.now()+body.expiresInHours*3600000).toISOString();
+  const token=randomToken(32); const inviteId=randomUUID(); const created=nowIso(); const expires=new Date(Date.now()+((body.expiresInHours ?? 24))*3600000).toISOString();
   db.prepare('INSERT INTO watch_invitations (id,room_id,token_hash,created_by,expires_at,max_uses,created_at) VALUES (?,?,?,?,?,?,?)').run(inviteId,id,sha256(token),request.admin!.id,expires,body.maxUses,created);
   addActivity('watch','Created a watch invitation',{roomId:id,invitationId:inviteId,expiresAt:expires});
   return reply.code(201).send({invitation:{id:inviteId,token,expiresAt:expires,maxUses:body.maxUses}});
@@ -1369,6 +1374,26 @@ app.post('/api/watch/rooms/:id/queue',async(request,reply)=>{
   const {id}=request.params as {id:string};requireWatchOwner(id,request.admin!.id);const body=parseBody(z.object({fileId:z.string().uuid()}),request.body);const file=db.prepare(`SELECT id,name,mime_type FROM files WHERE id=?`).get(body.fileId) as any;if(!file||!['video/mp4','video/webm'].includes(file.mime_type))throw badRequest('Choose an MP4 or WebM video from Cloud.');const position=(db.prepare('SELECT COALESCE(MAX(position),0)+1 AS p FROM watch_queue_items WHERE room_id=?').get(id) as any).p;const itemId=randomUUID();db.prepare('INSERT INTO watch_queue_items (id,room_id,file_id,added_by,position,created_at) VALUES (?,?,?,?,?,?)').run(itemId,id,file.id,request.admin!.id,position,nowIso());return reply.code(201).send({item:{id:itemId,position,file_id:file.id,name:file.name,size:0,mime_type:file.mime_type}});
 });
 app.delete('/api/watch/rooms/:id/queue/:itemId',async(request,reply)=>{const {id,itemId}=request.params as {id:string;itemId:string};requireWatchOwner(id,request.admin!.id);const result=db.prepare('DELETE FROM watch_queue_items WHERE id=? AND room_id=?').run(itemId,id);if(!result.changes)throw notFound('Queue item not found.');return reply.code(204).send();});
+app.patch('/api/watch/rooms/:id', async (request) => {
+  const { id } = request.params as { id:string };
+  requireWatchOwner(id, request.admin!.id);
+  const body = parseBody(z.object({
+    title:z.string().trim().min(2).max(100).optional(),
+    description:z.string().trim().max(500).optional(),
+    category:z.string().trim().min(1).max(40).optional(),
+    visibility:z.enum(['private','discoverable_private']).optional(),
+    participantLimit:z.number().int().min(2).max(50).optional(),
+    approvalRequired:z.boolean().optional(),
+    chatEnabled:z.boolean().optional(),
+    viewerControlEnabled:z.boolean().optional(),
+  }), request.body);
+  const room = requireWatchRoom(id);
+  if (room.status==='ended'||room.status==='expired') throw conflict('This room has ended.');
+  db.prepare(`UPDATE watch_rooms SET title=COALESCE(?,title),description=COALESCE(?,description),category=COALESCE(?,category),visibility=COALESCE(?,visibility),participant_limit=COALESCE(?,participant_limit),approval_required=COALESCE(?,approval_required),chat_enabled=COALESCE(?,chat_enabled),viewer_control_enabled=COALESCE(?,viewer_control_enabled),updated_at=? WHERE id=?`)
+    .run(body.title??null,body.description??null,body.category??null,body.visibility??null,body.participantLimit??null,body.approvalRequired===undefined?null:(body.approvalRequired?1:0),body.chatEnabled===undefined?null:(body.chatEnabled?1:0),body.viewerControlEnabled===undefined?null:(body.viewerControlEnabled?1:0),nowIso(),id);
+  addActivity('watch','Updated watch room settings',{roomId:id});
+  return watchSnapshot(id,{userId:request.admin!.id,role:'host'});
+});
 app.post('/api/watch/rooms/:id/end',async(request)=>{const {id}=request.params as {id:string};requireWatchOwner(id,request.admin!.id);const now=nowIso();db.prepare(`UPDATE watch_rooms SET status='ended',playback_state='ended',ended_at=?,updated_at=?,playback_sequence=playback_sequence+1 WHERE id=?`).run(now,now,id);db.prepare('UPDATE watch_participants SET status=CASE WHEN status IN (\'joined\',\'pending\') THEN \'left\' ELSE status END,session_hash=NULL,left_at=? WHERE room_id=?').run(now,id);db.prepare('UPDATE watch_invitations SET revoked_at=? WHERE room_id=? AND revoked_at IS NULL').run(now,id);addActivity('watch','Ended a watch room',{roomId:id});return {ok:true};});
 
 // Serve the Vite build when deployed as a single container. In development, Vite serves the UI itself.

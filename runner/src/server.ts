@@ -32,8 +32,9 @@ app.addHook('onRequest', async (req, reply) => {
 });
 app.setErrorHandler((error, req, reply) => {
   req.log.error({ err: error }, 'Runner operation failed');
-  const status = Number((error as any).statusCode);
-  reply.code(status >= 400 && status <= 599 ? status : 500).send({ error: status >= 400 && status < 500 ? error.message : 'Runner operation failed.' });
+  const err = error as Error & { statusCode?: number };
+  const status = Number(err.statusCode);
+  reply.code(status >= 400 && status <= 599 ? status : 500).send({ error: status >= 400 && status < 500 ? err.message : 'Runner operation failed.' });
 });
 function bad(message: string, statusCode = 400) { return Object.assign(new Error(message), { statusCode }); }
 function validateId(id: string) { try { return validateBotId(id); } catch { throw bad('Invalid bot identifier.'); } }
