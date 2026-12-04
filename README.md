@@ -12,6 +12,18 @@ curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install
 
 Ubuntu 22.04+, Ubuntu 24.04, Debian 12+, amd64, and arm64 are supported targets.
 
+### Android with Termux
+
+Install Termux from F-Droid or GitHub, open it, then run this single command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/termux-install.sh | bash
+```
+
+This installs and starts the panel natively in Termux; open `http://127.0.0.1:3001` in the Android browser. The installer prints the one-time setup key. Manage it with `beamhermit start`, `stop`, `status`, `logs`, or `update`. Android may stop background processes when Termux is restricted by battery optimization.
+
+Termux mode does not run Docker or bot containers. Bot execution requires a Docker runner on a separate Linux host. The VPS installer below remains the supported option for the full service stack.
+
 ## Management
 
 ```bash

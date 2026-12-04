@@ -9,6 +9,8 @@
 - At least 2 GB RAM recommended
 - At least 10 GB available disk
 
+For Android devices, use the native Termux installer described in [README.md](README.md#android-with-termux). Termux mode runs the panel without Docker; bot execution requires a separate Linux runner.
+
 ## GitHub installation
 
 The installer uses the latest published release, or pulls the `main` branch source archive if no release is available.
