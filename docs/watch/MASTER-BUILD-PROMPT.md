@@ -12,7 +12,7 @@ This is not a static watch-party mockup. Build the real video upload pipeline, m
 
 - Product: NODEBASE WATCH.
 - Parent: NODEBASE V3.
-- Repository: `https://github.com/vishwakesh/nodebase.git`.
+- Repository: `https://github.com/vishwakesh/beamhermits.git`.
 - V3 base: `feat/nodebase-v3-workspace`.
 - Feature branch: `feat/nodebase-watch`.
 - Design: Obsidian + Acid Lime; Balanced Modern Workspace; System theme default; mobile first.

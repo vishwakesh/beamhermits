@@ -5,7 +5,7 @@ This source snapshot is based on `feat/nodebase-watch`. The supplied source ZIP 
 From a trusted development machine with GitHub write access:
 
 ```bash
-git clone https://github.com/vishwakesh/nodebase.git
+git clone https://github.com/vishwakesh/beamhermits.git
 cd nodebase
 git fetch origin
 git switch -c feat/nodebase-v4-foundation origin/feat/nodebase-watch

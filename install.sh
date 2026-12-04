@@ -3,7 +3,7 @@ set -Eeuo pipefail
 umask 077
 
 DEFAULT_DIR="/opt/beamhermit"
-DEFAULT_REPO="vishwakesh/nodebase"
+DEFAULT_REPO="vishwakesh/beamhermits"
 INSTALL_DIR="${BEAMHERMIT_INSTALL_DIR:-$DEFAULT_DIR}"
 RELEASE_REPO="${BEAMHERMIT_RELEASE_REPO:-$DEFAULT_REPO}"
 RELEASE_TAG="${BEAMHERMIT_RELEASE_TAG:-}"
@@ -39,7 +39,7 @@ usage(){
 Beam Hermit installer
 
 Usage:
-  curl -fsSL https://github.com/vishwakesh/nodebase/releases/latest/download/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install.sh | bash
   ./install.sh [--dir /opt/beamhermit] [--advanced] [--repair] [--yes]
 
   --dir DIR       Installation directory
@@ -202,11 +202,19 @@ random_hex(){ openssl rand -hex 32; }
 random_base64_key(){ openssl rand -base64 32 | tr -d '\n'; }
 
 download_release(){
-  local work="$1" tag="$2" out archive_url sha_url expected actual
+  local work="$1" tag="$2" out archive_url sha_url expected actual latest_release
   out="$work/app.tar.gz"
   mkdir -p "$work"
   if [[ -z "$tag" ]]; then
-    tag="$(curl -fsSL "https://api.github.com/repos/$RELEASE_REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
+    latest_release="$(curl -fsSL "https://api.github.com/repos/$RELEASE_REPO/releases/latest" 2>/dev/null || true)"
+    tag="$(printf '%s' "$latest_release" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
+    if [[ -z "$tag" ]]; then
+      warn "No published release was found; downloading the main branch from https://github.com/$RELEASE_REPO."
+      archive_url="https://codeload.github.com/$RELEASE_REPO/tar.gz/refs/heads/main"
+      curl -fsSL -o "$out" "$archive_url" || die "Could not download the main branch from https://github.com/$RELEASE_REPO."
+      echo "main"
+      return
+    fi
   fi
   [[ -n "$tag" ]] || die "Could not determine the latest Beam Hermit release tag."
 

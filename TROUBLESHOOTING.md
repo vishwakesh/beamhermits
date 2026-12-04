@@ -47,5 +47,5 @@ The installer configures the writable storage directories for the panel's unpriv
 ## Repair an installation
 
 ```bash
-curl -fsSL https://github.com/vishwakesh/nodebase/releases/latest/download/install.sh | bash -s -- --repair
+curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install.sh | bash -s -- --repair
 ```

@@ -4,10 +4,10 @@ Beam Hermit is a self-hosted infrastructure and private media workspace for Disc
 
 ## One-command install
 
-No existing domain is assumed. The installer downloads official GitHub Releases for this repository:
+No existing domain is assumed. The installer uses the latest GitHub release when available, or downloads the `main` branch from this repository if no release is published:
 
 ```bash
-curl -fsSL https://github.com/vishwakesh/nodebase/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install.sh | bash
 ```
 
 Ubuntu 22.04+, Ubuntu 24.04, Debian 12+, amd64, and arm64 are supported targets.

@@ -9,10 +9,12 @@
 - At least 2 GB RAM recommended
 - At least 10 GB available disk
 
-## GitHub Releases installation
+## GitHub installation
+
+The installer uses the latest published release, or pulls the `main` branch source archive if no release is available.
 
 ```bash
-curl -fsSL https://github.com/vishwakesh/nodebase/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install.sh | bash
 ```
 
 The installer displays:
@@ -25,7 +27,7 @@ The installer displays:
 ## Advanced installation
 
 ```bash
-curl -fsSL https://github.com/vishwakesh/nodebase/releases/latest/download/install.sh | bash -s -- --advanced
+curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install.sh | bash -s -- --advanced
 ```
 
 You can customize:
@@ -39,7 +41,7 @@ You can customize:
 ## Manual Docker installation
 
 ```bash
-git clone https://github.com/vishwakesh/nodebase.git beamhermit
+git clone https://github.com/vishwakesh/beamhermits.git beamhermit
 cd beamhermit
 cp .env.example config/beamhermit.env
 # Replace every placeholder in config/beamhermit.env

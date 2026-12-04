@@ -28,10 +28,10 @@ git status --short --branch
 4. Point the clone at the GitHub repository and push only the V2 branch:
 
 ```bash
-git remote set-url origin https://github.com/vishwakesh/nodebase.git
+git remote set-url origin https://github.com/vishwakesh/beamhermits.git
 git push -u origin feat/nodebase-v2-foundation
 ```
 
-GitHub may prompt for authentication. For HTTPS, use your GitHub username and a GitHub Personal Access Token as the password; never paste the token into chat or commit it to a file. If SSH authentication is already configured in Termux, use `git@github.com:vishwakesh/nodebase.git` as the remote URL instead.
+GitHub may prompt for authentication. For HTTPS, use your GitHub username and a GitHub Personal Access Token as the password; never paste the token into chat or commit it to a file. If SSH authentication is already configured in Termux, use `git@github.com:vishwakesh/beamhermits.git` as the remote URL instead.
 
 This pushes a feature branch only. It does not modify `main`, deploy to the VPS, or change the existing NODEBASE V1 deployment. Review the branch and CI results on GitHub before merging or deploying.

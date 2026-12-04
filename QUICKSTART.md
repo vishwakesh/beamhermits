@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-curl -fsSL https://github.com/vishwakesh/nodebase/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/vishwakesh/beamhermits/main/install.sh | bash
 ```
 
 Choose Quick installation. The default directory is `/opt/beamhermit`.
