@@ -34,6 +34,13 @@ warn(){ printf '%b[warning]%b %s\n' "$YELLOW" "$RESET" "$*" >&2; }
 error(){ printf '%b[error]%b %s\n' "$RED" "$RESET" "$*" >&2; }
 die(){ error "$*"; exit 1; }
 
+read_prompt(){
+  local prompt="$1"
+  [[ -r /dev/tty ]] || die "Interactive input requires a terminal."
+  REPLY=""
+  IFS= read -r -p "$prompt " REPLY </dev/tty
+}
+
 usage(){
   cat <<'EOF'
 Beam Hermit installer
@@ -70,7 +77,8 @@ if ((REPAIR_REQUESTED)); then CONFIRMED_INSTALL_DIR="$(realpath -m -- "$INSTALL_
 confirm(){
   local prompt="$1" default="${2:-n}" answer
   if ((ASSUME_YES)); then return 0; fi
-  read -r -p "$prompt " answer || true
+  read_prompt "$prompt" || true
+  answer="$REPLY"
   answer="${answer:-$default}"
   [[ "$answer" =~ ^[Yy] ]]
 }
@@ -242,9 +250,10 @@ port_prompt(){
   if check_port "$port"; then echo "$port"; return; fi
   warn "Port $port is already in use."
   ((ASSUME_YES == 0)) || die "Port $port is unavailable; choose another port with --advanced."
-  [[ -t 0 ]] || die "Port $port is unavailable and no interactive terminal is available."
+  [[ -r /dev/tty ]] || die "Port $port is unavailable and no interactive terminal is available."
   while true; do
-    read -r -p "Choose another web panel port [3001]: " port || die "Could not read a replacement panel port."
+    read_prompt "Choose another web panel port [3001]" || die "Could not read a replacement panel port."
+    port="$REPLY"
     port="${port:-3001}"
     [[ "$port" =~ ^[0-9]+$ ]] || continue
     check_port "$port" && { echo "$port"; return; }
@@ -259,7 +268,8 @@ wizard(){
   printf '  2) Advanced installation\n'
   printf '  3) Repair existing installation\n'
   printf '  4) Exit\n'
-  read -r -p "Select [1]: " choice
+  read_prompt "Select [1]" || die "Could not read the installation mode."
+  choice="$REPLY"
   choice="${choice:-1}"
   case "$choice" in
     1) ;;
@@ -270,7 +280,8 @@ wizard(){
   esac
 
   if ((ADVANCED)); then
-    read -r -p "Installation directory [$INSTALL_DIR]: " input_dir
+    read_prompt "Installation directory [$INSTALL_DIR]" || die "Could not read the installation directory."
+    input_dir="$REPLY"
     INSTALL_DIR="$(realpath -m -- "${input_dir:-$INSTALL_DIR}")"
     if [[ -e "$INSTALL_DIR" && "$INSTALL_DIR" != "$CONFIRMED_INSTALL_DIR" ]]; then
       warn "An existing directory was selected: $INSTALL_DIR."
@@ -281,20 +292,27 @@ wizard(){
     if [[ -f "$INSTALL_DIR/config/beamhermit.env" && "$CONFIG_LOADED_FROM" != "$INSTALL_DIR" ]]; then
       load_existing_config
     fi
-    read -r -p "Web panel port [${PANEL_PORT:-3001}]: " input_port
+    read_prompt "Web panel port [${PANEL_PORT:-3001}]" || die "Could not read the web panel port."
+    input_port="$REPLY"
     PANEL_PORT="${input_port:-${PANEL_PORT:-3001}}"
-    read -r -p "Domain (leave blank for local HTTP) [${DOMAIN:-}]: " input_domain
+    read_prompt "Domain (leave blank for local HTTP) [${DOMAIN:-}]" || die "Could not read the domain."
+    input_domain="$REPLY"
     DOMAIN="${input_domain:-${DOMAIN:-}}"
-    read -r -p "Enable HTTPS with Caddy? [y/N]: " https_answer
+    read_prompt "Enable HTTPS with Caddy? [y/N]" || die "Could not read the HTTPS setting."
+    https_answer="$REPLY"
     HTTPS="${HTTPS:-0}"
     [[ "$https_answer" =~ ^[Yy] ]] && HTTPS=1
-    read -r -p "Storage directory [${STORAGE_DIR:-$INSTALL_DIR/storage}]: " input_storage
+    read_prompt "Storage directory [${STORAGE_DIR:-$INSTALL_DIR/storage}]" || die "Could not read the storage directory."
+    input_storage="$REPLY"
     STORAGE_DIR="${input_storage:-${STORAGE_DIR:-$INSTALL_DIR/storage}}"
-    read -r -p "Panel CPU limit [${PANEL_CPUS:-1.0}]: " input_cpus
+    read_prompt "Panel CPU limit [${PANEL_CPUS:-1.0}]" || die "Could not read the panel CPU limit."
+    input_cpus="$REPLY"
     PANEL_CPUS="${input_cpus:-${PANEL_CPUS:-1.0}}"
-    read -r -p "Panel memory limit [${PANEL_MEMORY:-1g}]: " input_memory
+    read_prompt "Panel memory limit [${PANEL_MEMORY:-1g}]" || die "Could not read the panel memory limit."
+    input_memory="$REPLY"
     PANEL_MEMORY="${input_memory:-${PANEL_MEMORY:-1g}}"
-    read -r -p "Media concurrency value (reserved; no worker yet) [${MEDIA_CONCURRENCY:-1}]: " input_concurrency
+    read_prompt "Media concurrency value (reserved; no worker yet) [${MEDIA_CONCURRENCY:-1}]" || die "Could not read the media concurrency value."
+    input_concurrency="$REPLY"
     MEDIA_CONCURRENCY="${input_concurrency:-${MEDIA_CONCURRENCY:-1}}"
   else
     PANEL_PORT="${PANEL_PORT:-3001}"
